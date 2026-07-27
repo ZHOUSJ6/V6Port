@@ -58,7 +58,12 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
 安装器会自动识别 x86_64 或 ARM64，选择最新 GitHub Release（包含
 Pre-release），下载对应静态包并验证 SHA-256。首次安装时还会从 IPv6
 默认路由/全局地址探测出口网卡和前缀，生成随机代理密码与 `seed`，并写入
-可直接校验的配置。升级时会保留已有的 `/etc/v6port/config.toml`。
+配置。随后安装器会在 `127.0.0.1` 临时启动 V6Port，通过第一个 SOCKS5
+端口访问 `api6.ipify.org`，确认回显地址与端口映射完全一致。
+
+如果网卡显示 `/64`、但服务商实际只允许一个 IPv6，真实出口测试会失败。
+安装器会自动改用主 IPv6 `/128` 和单个端口再次测试，避免生成 100 个无法
+出网的地址。升级时会保留已有的 `/etc/v6port/config.toml`，不会重新探测。
 
 若服务商把额外前缀路由到 VPS、但网卡只显示单个 `/128` 地址，安装器不会
 猜测这个前缀。此时应明确传入服务商分配的网段，也可以同时自定义端口和凭据：
@@ -74,6 +79,14 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
 安装器不会默认修改整段 IPv6 的本机路由，也不会直接启动服务，因为共享
 二层 `/64` 与静态路由前缀需要不同的网络设置。安装结束时会打印使用实际
 网卡的 `v6port setup`、`v6port check` 和启动命令。
+
+出口测试会向 `api6.ipify.org` 发起一次 HTTPS 请求。如需使用自己的 IPv6
+回显服务或跳过测试：
+
+```bash
+V6PORT_EGRESS_TEST_URL=https://your-ipv6-echo.example bash install.sh
+bash install.sh --skip-egress-test
+```
 
 安装指定版本：
 

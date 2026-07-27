@@ -5,7 +5,7 @@
 #   V6PORT_VERSION=v0.1.0-beta.1 bash install.sh
 #   bash install.sh --version v0.1.0-beta.1
 #
-# 安装器只负责下载、校验与安装。首次安装后必须修改配置，脚本不会直接启动服务。
+# 安装器负责下载、校验、探测 IPv6 并实测 SOCKS5 出口，但不会直接启动正式服务。
 
 set -euo pipefail
 
@@ -18,6 +18,8 @@ PORTS=${V6PORT_PORTS:-20000-20099}
 PROXY_USERNAME=${V6PORT_USERNAME:-v6port}
 PROXY_PASSWORD=${V6PORT_PASSWORD:-}
 AUTO_CONFIG=${V6PORT_AUTO_CONFIG:-true}
+EGRESS_TEST=${V6PORT_EGRESS_TEST:-true}
+EGRESS_TEST_URL=${V6PORT_EGRESS_TEST_URL:-https://api6.ipify.org}
 BIN_DIR=${V6PORT_BIN_DIR:-/usr/local/bin}
 CONFIG_DIR=${V6PORT_CONFIG_DIR:-/etc/v6port}
 DOC_DIR=${V6PORT_DOC_DIR:-/usr/share/doc/v6port}
@@ -36,6 +38,7 @@ V6Port 一键安装器
   --version VERSION  安装指定版本，例如 v0.1.0-beta.1
   --no-systemd       不安装 systemd service
   --manual-config    不自动探测 IPv6 前缀，安装示例配置
+  --skip-egress-test 跳过安装期 SOCKS5 真实出口测试
   --dry-run          只下载、校验和解包，不写入系统
   --target TARGET    指定发布目标（主要用于 --dry-run 测试）
   -h, --help         显示帮助
@@ -48,6 +51,9 @@ V6Port 一键安装器
   V6PORT_USERNAME      代理用户名，默认 v6port
   V6PORT_PASSWORD      代理密码，默认安全随机值
   V6PORT_AUTO_CONFIG   true/false，是否自动生成配置
+  V6PORT_EGRESS_TEST   true/false，是否实测 SOCKS5 出口
+  V6PORT_EGRESS_TEST_URL
+                       IPv6 回显地址，默认 https://api6.ipify.org
   V6PORT_BIN_DIR       二进制目录，默认 /usr/local/bin
   V6PORT_CONFIG_DIR    配置目录，默认 /etc/v6port
   V6PORT_DOC_DIR       文档目录，默认 /usr/share/doc/v6port
@@ -121,9 +127,97 @@ detect_ipv6_prefix() {
     printf '%s\n' "${prefix}"
 }
 
+detect_primary_ipv6() {
+    local interface=$1
+    local address
+
+    address=$(ip -6 -o addr show dev "${interface}" scope global 2>/dev/null | awk '
+        $3 == "inet6" && $4 ~ /^[23][0-9A-Fa-f:]*\/[0-9]+$/ &&
+            $0 !~ / (temporary|tentative|deprecated)( |$)/ {
+            split($4, parts, "/")
+            print parts[1]
+            exit
+        }
+    ')
+    [[ -n "${address}" ]] || return 1
+    printf '%s\n' "${address}"
+}
+
 random_hex() {
     local bytes=$1
     od -An -N "${bytes}" -tx1 /dev/urandom | tr -d ' \n'
+}
+
+stop_test_proxy() {
+    if [[ -n "${TEST_PID:-}" ]] && kill -0 "${TEST_PID}" 2>/dev/null; then
+        kill "${TEST_PID}" 2>/dev/null || true
+        wait "${TEST_PID}" 2>/dev/null || true
+    fi
+    TEST_PID=
+}
+
+test_config_egress() {
+    local config_path=$1
+    local test_config="${WORK_DIR}/config-egress-test.toml"
+    local test_log="${WORK_DIR}/egress-test.log"
+    local curl_config="${WORK_DIR}/curl-egress-test.conf"
+    local mapping
+    local port
+    local expected
+    local actual
+
+    mapping=$("${PAYLOAD}/v6port" --config "${config_path}" list --csv | awk -F, 'NR == 2 {print; exit}')
+    port=${mapping%%,*}
+    expected=${mapping#*,}
+    [[ -n "${port}" && -n "${expected}" ]] || die "无法读取待测试的端口映射"
+
+    sed \
+        -e 's|^listen = ".*"|listen = "127.0.0.1"|' \
+        -e "s|^port_end = .*|port_end = ${port}|" \
+        -e 's|^log_level = ".*"|log_level = "debug"|' \
+        "${config_path}" >"${test_config}"
+    printf 'proxy-user = "%s:%s"\n' \
+        "${PROXY_USERNAME}" "${PROXY_PASSWORD}" >"${curl_config}"
+
+    info "通过 SOCKS5 实测端口 ${port} 的 IPv6 出口"
+    "${PAYLOAD}/v6port" --config "${test_config}" run >"${test_log}" 2>&1 &
+    TEST_PID=$!
+    sleep 1
+
+    if ! kill -0 "${TEST_PID}" 2>/dev/null; then
+        wait "${TEST_PID}" 2>/dev/null || true
+        TEST_PID=
+        info "临时 V6Port 测试进程启动失败"
+        tail -n 10 "${test_log}" >&2 || true
+        return 1
+    fi
+
+    actual=$(curl \
+        --fail \
+        --silent \
+        --show-error \
+        --connect-timeout 5 \
+        --max-time 20 \
+        --socks5-hostname "127.0.0.1:${port}" \
+        --config "${curl_config}" \
+        "${EGRESS_TEST_URL}" 2>>"${test_log}" || true)
+    actual=$(printf '%s' "${actual}" | tr -d '[:space:]')
+    stop_test_proxy
+
+    if [[ "${actual}" == "${expected}" ]]; then
+        EGRESS_TEST_ADDRESS=${actual}
+        info "真实出口测试通过：${actual}"
+        return 0
+    fi
+
+    if [[ -n "${actual}" ]]; then
+        info "真实出口与预期不符：预期 ${expected}，实际 ${actual}"
+    else
+        info "真实出口测试失败：${expected} 无法连接 ${EGRESS_TEST_URL}"
+    fi
+    grep -E '出站连接失败|连接结束（异常）|curl:' "${test_log}" \
+        | tail -n 10 >&2 || true
+    return 1
 }
 
 prepare_auto_config() {
@@ -138,6 +232,9 @@ prepare_auto_config() {
 
     if [[ -z "${interface}" ]]; then
         interface=$(detect_default_interface || true)
+    fi
+    if [[ -n "${interface}" ]]; then
+        AUTO_INTERFACE=${interface}
     fi
 
     if [[ -z "${prefix}" ]]; then
@@ -222,6 +319,10 @@ while (($# > 0)); do
             AUTO_CONFIG=false
             shift
             ;;
+        --skip-egress-test)
+            EGRESS_TEST=false
+            shift
+            ;;
         --dry-run)
             DRY_RUN=true
             shift
@@ -246,8 +347,14 @@ case "${AUTO_CONFIG}" in
     *) die "V6PORT_AUTO_CONFIG 只能是 true 或 false" ;;
 esac
 
+case "${EGRESS_TEST}" in
+    1 | true | yes) EGRESS_TEST=true ;;
+    0 | false | no) EGRESS_TEST=false ;;
+    *) die "V6PORT_EGRESS_TEST 只能是 true 或 false" ;;
+esac
+
 if [[ "${AUTO_CONFIG}" == true ]]; then
-    for command in od tr; do
+    for command in od tr sleep tail; do
         command -v "${command}" >/dev/null 2>&1 || die "自动配置缺少命令：${command}"
     done
 fi
@@ -281,7 +388,9 @@ fi
     || die "非法 GitHub 仓库名称：${REPOSITORY}"
 
 WORK_DIR=$(mktemp -d)
+TEST_PID=
 cleanup() {
+    stop_test_proxy
     rm -rf -- "${WORK_DIR}"
 }
 trap cleanup EXIT
@@ -377,8 +486,54 @@ CONFIG_AUTOMATED=false
 AUTO_CONFIG_PATH=
 AUTO_PREFIX=
 AUTO_INTERFACE=${INTERFACE_OVERRIDE:-eth0}
-if [[ "${CONFIG_EXISTS}" == false && "${AUTO_CONFIG}" == true ]] && prepare_auto_config; then
-    CONFIG_AUTOMATED=true
+AUTO_FALLBACK=false
+EGRESS_TEST_ADDRESS=
+PREFIX_WAS_EXPLICIT=false
+[[ -n "${PREFIX_OVERRIDE}" ]] && PREFIX_WAS_EXPLICIT=true
+
+if [[ "${CONFIG_EXISTS}" == false && "${AUTO_CONFIG}" == true ]]; then
+    CONFIG_PREPARED=false
+    if prepare_auto_config; then
+        CONFIG_PREPARED=true
+    elif [[ "${PREFIX_WAS_EXPLICIT}" == false ]]; then
+        PRIMARY_IPV6=$(detect_primary_ipv6 "${AUTO_INTERFACE}" || true)
+        if [[ -n "${PRIMARY_IPV6}" ]]; then
+            PREFIX_OVERRIDE="${PRIMARY_IPV6}/128"
+            FIRST_PORT=${PORTS%%-*}
+            PORTS="${FIRST_PORT}-${FIRST_PORT}"
+            AUTO_FALLBACK=true
+            info "未发现可用地址池，准备使用主 IPv6 ${PREFIX_OVERRIDE}"
+            prepare_auto_config
+            CONFIG_PREPARED=true
+        fi
+    fi
+
+    if [[ "${CONFIG_PREPARED}" == true && "${EGRESS_TEST}" == true ]]; then
+        if ! test_config_egress "${AUTO_CONFIG_PATH}"; then
+            if [[ "${PREFIX_WAS_EXPLICIT}" == true || "${AUTO_FALLBACK}" == true ]]; then
+                die "指定 IPv6 无法通过真实出口测试；确认服务商路由后重试，或设置 V6PORT_EGRESS_TEST=false 跳过"
+            fi
+
+            PRIMARY_IPV6=$(detect_primary_ipv6 "${AUTO_INTERFACE}" || true)
+            [[ -n "${PRIMARY_IPV6}" ]] \
+                || die "自动识别的前缀不可用，且无法读取本机主 IPv6"
+            PREFIX_OVERRIDE="${PRIMARY_IPV6}/128"
+            FIRST_PORT=${PORTS%%-*}
+            PORTS="${FIRST_PORT}-${FIRST_PORT}"
+            AUTO_FALLBACK=true
+            info "自动识别的前缀并非整段可用，回退到主 IPv6 ${PREFIX_OVERRIDE}"
+            prepare_auto_config
+            test_config_egress "${AUTO_CONFIG_PATH}" \
+                || die "主 IPv6 也无法通过真实出口测试"
+        fi
+    fi
+
+    if [[ "${CONFIG_PREPARED}" == true ]]; then
+        CONFIG_AUTOMATED=true
+    fi
+fi
+
+if [[ "${CONFIG_AUTOMATED}" == true ]]; then
     info "已根据 ${AUTO_INTERFACE} 自动生成配置（前缀 ${AUTO_PREFIX}）"
 fi
 
@@ -429,6 +584,18 @@ if [[ "${CONFIG_CREATED}" == true && "${CONFIG_AUTOMATED}" == true ]]; then
   监听端口：${PORTS}
   代理用户名：${PROXY_USERNAME}
   代理密码：${PROXY_PASSWORD}
+EOF
+    if [[ "${EGRESS_TEST}" == true ]]; then
+        printf '  真实出口：%s（SOCKS5 测试通过）\n' "${EGRESS_TEST_ADDRESS}"
+    else
+        printf '  真实出口：未测试（V6PORT_EGRESS_TEST=false）\n'
+    fi
+    if [[ "${AUTO_FALLBACK}" == true ]]; then
+        cat <<EOF
+  地址池状态：自动识别的网段不可用，已回退到主 IPv6 单端口
+EOF
+    fi
+    cat <<EOF
 
 下一步：
   1. 检查配置：${BIN_PATH} check -c ${CONFIG_PATH}
