@@ -47,6 +47,33 @@ V6Port 是 TCP 代理：
 
 ## 快速开始
 
+### 一键安装
+
+在 Linux VPS 上运行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh | bash
+```
+
+安装器会自动识别 x86_64 或 ARM64，选择最新 GitHub Release（包含
+Pre-release），下载对应静态包并验证 SHA-256。它会安装程序、示例配置和
+systemd service，但不会在默认占位配置下直接启动服务。
+
+安装指定版本：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh \
+  | V6PORT_VERSION=v0.1.0-beta.1 bash
+```
+
+升级时会保留现有的 `/etc/v6port/config.toml`。如需先检查脚本，可下载后阅读：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh
+less install.sh
+bash install.sh
+```
+
 ### 从发布包安装
 
 解压与机器架构匹配的发布包，然后执行：

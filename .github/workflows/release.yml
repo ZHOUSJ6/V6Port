@@ -64,6 +64,7 @@ jobs:
           install -m644 config.example.toml "dist/${name}/config.example.toml"
           install -m644 deploy/v6port.service "dist/${name}/v6port.service"
           install -m644 LICENSE "dist/${name}/LICENSE"
+          install -m755 scripts/install.sh "dist/${name}/install.sh"
           install -m755 scripts/verify-egress.sh "dist/${name}/verify-egress.sh"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
           sha256sum "dist/${name}.tar.gz" > "dist/${name}.tar.gz.sha256"

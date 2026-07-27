@@ -24,6 +24,9 @@ jobs:
       - name: 格式检查
         run: cargo fmt --all -- --check
 
+      - name: Shell 脚本语法检查
+        run: bash -n scripts/*.sh
+
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
