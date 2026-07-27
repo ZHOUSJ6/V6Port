@@ -5,7 +5,8 @@
 #   V6PORT_VERSION=v0.1.0-beta.1 bash install.sh
 #   bash install.sh --version v0.1.0-beta.1
 #
-# 安装器负责下载、校验、探测 IPv6 并实测 SOCKS5 出口，但不会直接启动正式服务。
+# 安装器负责下载、校验、探测 IPv6、添加出口地址并实测 SOCKS5 出口，
+# 但不会直接启动正式服务。
 
 set -euo pipefail
 
@@ -156,6 +157,55 @@ stop_test_proxy() {
     TEST_PID=
 }
 
+address_is_configured() {
+    local address=$1
+    local interface=$2
+    "${SUDO[@]}" ip -6 -o addr show dev "${interface}" scope global 2>/dev/null | awk \
+        -v address="${address}" '
+        {
+            split($4, parts, "/")
+            if (parts[1] == address) {
+                found = 1
+                exit
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    '
+}
+
+cleanup_test_address() {
+    if [[ "${TEST_ADDRESS_ADDED:-false}" == true ]]; then
+        "${SUDO[@]}" ip -6 addr del \
+            "${TEST_ADDRESS}/128" dev "${TEST_ADDRESS_INTERFACE}" 2>/dev/null || true
+    fi
+    TEST_ADDRESS=
+    TEST_ADDRESS_INTERFACE=
+    TEST_ADDRESS_ADDED=false
+}
+
+prepare_test_address() {
+    local address=$1
+    local interface=$2
+
+    [[ -n "${interface}" ]] || {
+        info "无法识别出口网卡，不能添加测试地址 ${address}"
+        return 1
+    }
+    if address_is_configured "${address}" "${interface}"; then
+        info "测试地址已存在于网卡 ${interface}：${address}"
+        return 0
+    fi
+
+    info "先把测试地址加入网卡 ${interface}：${address}/128"
+    if ! "${SUDO[@]}" ip -6 addr add "${address}/128" dev "${interface}" nodad; then
+        info "无法把测试地址加入网卡 ${interface}"
+        return 1
+    fi
+    TEST_ADDRESS=${address}
+    TEST_ADDRESS_INTERFACE=${interface}
+    TEST_ADDRESS_ADDED=true
+}
+
 test_config_egress() {
     local config_path=$1
     local test_config="${WORK_DIR}/config-egress-test.toml"
@@ -170,6 +220,8 @@ test_config_egress() {
     port=${mapping%%,*}
     expected=${mapping#*,}
     [[ -n "${port}" && -n "${expected}" ]] || die "无法读取待测试的端口映射"
+
+    prepare_test_address "${expected}" "${AUTO_INTERFACE}" || return 1
 
     sed \
         -e 's|^listen = ".*"|listen = "127.0.0.1"|' \
@@ -189,6 +241,7 @@ test_config_egress() {
         TEST_PID=
         info "临时 V6Port 测试进程启动失败"
         tail -n 10 "${test_log}" >&2 || true
+        cleanup_test_address
         return 1
     fi
 
@@ -217,6 +270,7 @@ test_config_egress() {
     fi
     grep -E '出站连接失败|连接结束（异常）|curl:' "${test_log}" \
         | tail -n 10 >&2 || true
+    cleanup_test_address
     return 1
 }
 
@@ -391,6 +445,7 @@ WORK_DIR=$(mktemp -d)
 TEST_PID=
 cleanup() {
     stop_test_proxy
+    cleanup_test_address
     rm -rf -- "${WORK_DIR}"
 }
 trap cleanup EXIT
@@ -456,6 +511,8 @@ PAYLOAD="${EXTRACT_DIR}/v6port-${RELEASE_VERSION}-${TARGET}"
 for file in v6port README.md config.example.toml v6port.service verify-egress.sh LICENSE; do
     [[ -e "${PAYLOAD}/${file}" ]] || die "发布包缺少文件：${file}"
 done
+[[ -x "${PAYLOAD}/configure-addresses.sh" ]] \
+    || die "发布包缺少文件：configure-addresses.sh"
 
 if [[ "${DRY_RUN}" == true ]]; then
     info "Dry-run 成功：下载、校验与解包均正常"
@@ -472,10 +529,13 @@ elif command -v sudo >/dev/null 2>&1; then
 else
     die "安装到系统目录需要 root；请使用 root 运行或安装 sudo"
 fi
+command -v ip >/dev/null 2>&1 || die "缺少 ip 命令（请安装 iproute2）"
 
 BIN_PATH="${BIN_DIR}/v6port"
 CONFIG_PATH="${CONFIG_DIR}/config.toml"
 VERIFY_PATH="${BIN_DIR}/v6port-verify-egress"
+ADDRESS_HELPER_PATH="${BIN_DIR}/v6port-configure-addresses"
+INTERFACE_PATH="${CONFIG_DIR}/interface"
 
 CONFIG_EXISTS=false
 if "${SUDO[@]}" test -e "${CONFIG_PATH}"; then
@@ -540,6 +600,8 @@ fi
 info "安装程序与文档"
 "${SUDO[@]}" install -d "${BIN_DIR}" "${CONFIG_DIR}" "${DOC_DIR}"
 "${SUDO[@]}" install -m755 "${PAYLOAD}/v6port" "${BIN_PATH}"
+"${SUDO[@]}" install -m755 \
+    "${PAYLOAD}/configure-addresses.sh" "${ADDRESS_HELPER_PATH}"
 "${SUDO[@]}" install -m755 "${PAYLOAD}/verify-egress.sh" "${VERIFY_PATH}"
 "${SUDO[@]}" install -m644 "${PAYLOAD}/README.md" "${DOC_DIR}/README.md"
 "${SUDO[@]}" install -m644 "${PAYLOAD}/LICENSE" "${DOC_DIR}/LICENSE"
@@ -557,6 +619,20 @@ if [[ "${CONFIG_EXISTS}" == false ]]; then
     info "已创建配置：${CONFIG_PATH}"
 else
     info "保留现有配置：${CONFIG_PATH}"
+fi
+
+if [[ "${CONFIG_AUTOMATED}" == true ]]; then
+    printf '%s\n' "${AUTO_INTERFACE}" >"${WORK_DIR}/interface"
+    "${SUDO[@]}" install -m644 "${WORK_DIR}/interface" "${INTERFACE_PATH}"
+    info "把全部出口 IPv6 添加到网卡 ${AUTO_INTERFACE}"
+    "${SUDO[@]}" "${ADDRESS_HELPER_PATH}" \
+        --bin "${BIN_PATH}" \
+        --config "${CONFIG_PATH}" \
+        --interface "${AUTO_INTERFACE}"
+    # 首个测试地址现在是正式地址，不再由退出清理逻辑删除。
+    TEST_ADDRESS=
+    TEST_ADDRESS_INTERFACE=
+    TEST_ADDRESS_ADDED=false
 fi
 
 SYSTEMD_INSTALLED=false
@@ -599,7 +675,7 @@ EOF
 
 下一步：
   1. 检查配置：${BIN_PATH} check -c ${CONFIG_PATH}
-  2. 查看网络设置：${BIN_PATH} setup -c ${CONFIG_PATH} --interface ${AUTO_INTERFACE}
+  2. 查看已添加地址：ip -6 addr show dev ${AUTO_INTERFACE}
 EOF
 elif [[ "${CONFIG_CREATED}" == true ]]; then
     cat <<EOF
@@ -619,9 +695,14 @@ fi
 
 if [[ "${SYSTEMD_INSTALLED}" == true ]]; then
     cat <<'EOF'
+  地址持久化：systemd 会在每次启动 V6Port 前自动恢复
   启动服务：sudo systemctl enable --now v6port
   查看日志：journalctl -u v6port -f
 EOF
 else
-    printf '  启动服务：%s run -c %s\n' "${BIN_PATH}" "${CONFIG_PATH}"
+    cat <<EOF
+  地址持久化：未安装 systemd，重启后请先运行：
+    ${ADDRESS_HELPER_PATH} -c ${CONFIG_PATH} -i ${AUTO_INTERFACE}
+  启动服务：${BIN_PATH} run -c ${CONFIG_PATH}
+EOF
 fi

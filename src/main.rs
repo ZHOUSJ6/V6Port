@@ -290,7 +290,8 @@ fn check(cfg: &Config) -> Result<()> {
     println!();
     if freebind > 0 {
         println!("注意：freebind 让内核接受了尚未配置到网卡的地址，能绑定不等于能出网。");
-        println!("请确认前缀已路由到本机（或已配置 NDP 代答），并实测：");
+        println!("请先把映射地址加入出网网卡，再确认服务商路由并实测：");
+        println!("  sudo v6port-configure-addresses -c <配置文件> -i <出网网卡>");
         println!(
             "  curl -6 --interface {} https://api6.ipify.org",
             probes[0].1
@@ -309,13 +310,13 @@ fn print_setup(cfg: &Config, interface: &str) -> Result<()> {
     println!("# 以下命令需 root 执行（仅打印，不会自动运行）");
     println!("# 目标：让 {prefix} 内的任意地址都能被本机绑定并正常出网");
     println!();
-    println!("# 1) 把整个前缀作为本机地址接收，避免逐个 ip addr add");
-    println!("ip -6 route add local {prefix} dev lo");
+    println!("# 1) 把配置实际使用的出口地址作为 /128 加入真实网卡");
+    println!("v6port-configure-addresses --config config.toml --interface {interface}");
     println!();
-    println!("# 2) 允许绑定尚未配置到网卡的地址（V6Port 也会尝试 IPV6_FREEBIND）");
+    println!("# 2) 可选：允许绑定尚未配置到网卡的地址（不能替代路由或 NDP）");
     println!("sysctl -w net.ipv6.ip_nonlocal_bind=1");
     println!();
-    println!("# 3) 若服务商未把前缀静态路由到本机，需要本机代答邻居请求");
+    println!("# 3) 若要使用未逐个添加的整个共享二层前缀，才需要额外配置 NDP 代答");
     println!("sysctl -w net.ipv6.conf.all.proxy_ndp=1");
     println!("#    并安装 ndppd，配置示例：");
     println!("#    proxy {interface} {{ rule {prefix} {{ static }} }}");

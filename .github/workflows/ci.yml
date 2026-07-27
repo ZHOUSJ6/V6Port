@@ -27,6 +27,9 @@ jobs:
       - name: Shell 脚本语法检查
         run: bash -n scripts/*.sh
 
+      - name: 地址配置脚本测试
+        run: bash tests/configure-addresses.sh
+
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 

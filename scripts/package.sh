@@ -44,6 +44,7 @@ make_archive() {
     install -m644 config.example.toml "${stage}/${name}/config.example.toml"
     install -m644 deploy/v6port.service "${stage}/${name}/v6port.service"
     install -m755 scripts/install.sh "${stage}/${name}/install.sh"
+    install -m755 scripts/configure-addresses.sh "${stage}/${name}/configure-addresses.sh"
     install -m755 scripts/verify-egress.sh "${stage}/${name}/verify-egress.sh"
     [ -f LICENSE ] && install -m644 LICENSE "${stage}/${name}/LICENSE"
 

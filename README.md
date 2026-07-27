@@ -20,7 +20,8 @@ V6Port 是一款使用 Rust 编写的高性能 IPv6 多出口 TCP 代理。它�
 - SOCKS5 用户名/密码认证与 HTTP Basic 代理认证
 - HTTP `CONNECT`、HTTP/1.0/1.1 明文转发、keep-alive、chunked 与协议升级
 - 优先连接 IPv6 目标，可选 IPv4 回退
-- Linux `IPV6_FREEBIND` 支持，无需逐个把地址添加到网卡
+- 自动把端口映射使用的 IPv6 作为 `/128` 地址加入出口网卡
+- Linux `IPV6_FREEBIND` 支持，可兼容已静态路由到本机的前缀
 - 全局连接上限、握手超时、空闲超时和运行时流量统计
 - 配置检查、映射查看、系统配置提示和真实出口验证工具
 - x86_64 与 AArch64 Linux 静态二进制发布包
@@ -58,12 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
 安装器会自动识别 x86_64 或 ARM64，选择最新 GitHub Release（包含
 Pre-release），下载对应静态包并验证 SHA-256。首次安装时还会从 IPv6
 默认路由/全局地址探测出口网卡和前缀，生成随机代理密码与 `seed`，并写入
-配置。随后安装器会在 `127.0.0.1` 临时启动 V6Port，通过第一个 SOCKS5
-端口访问 `api6.ipify.org`，确认回显地址与端口映射完全一致。
+配置。安装器会先把第一个映射地址作为 `/128` 加入真实出口网卡，再在
+`127.0.0.1` 临时启动 V6Port，通过 SOCKS5 访问 `api6.ipify.org`，确认
+回显地址与端口映射完全一致。测试通过后，它会把其余映射地址全部加入网卡。
+systemd 每次启动服务前也会恢复这些地址，因此重启 VPS 后仍然有效。
 
 如果网卡显示 `/64`、但服务商实际只允许一个 IPv6，真实出口测试会失败。
-安装器会自动改用主 IPv6 `/128` 和单个端口再次测试，避免生成 100 个无法
-出网的地址。升级时会保留已有的 `/etc/v6port/config.toml`，不会重新探测。
+安装器会删除临时测试地址，自动改用主 IPv6 `/128` 和单个端口再次测试，
+避免生成 100 个无法出网的地址。升级时会保留已有的
+`/etc/v6port/config.toml`，不会重新探测。
 
 若服务商把额外前缀路由到 VPS、但网卡只显示单个 `/128` 地址，安装器不会
 猜测这个前缀。此时应明确传入服务商分配的网段，也可以同时自定义端口和凭据：
@@ -76,9 +80,9 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
     V6PORT_PASSWORD='replace-with-a-strong-password' bash
 ```
 
-安装器不会默认修改整段 IPv6 的本机路由，也不会直接启动服务，因为共享
-二层 `/64` 与静态路由前缀需要不同的网络设置。安装结束时会打印使用实际
-网卡的 `v6port setup`、`v6port check` 和启动命令。
+安装器只添加配置实际使用的 IPv6，不会占用或修改整段 IPv6 的本机路由，
+也不会直接启动正式服务。安装结束时会打印实际网卡、`v6port check` 和
+启动命令。
 
 出口测试会向 `api6.ipify.org` 发起一次 HTTPS 请求。如需使用自己的 IPv6
 回显服务或跳过测试：
@@ -116,6 +120,7 @@ bash install.sh
 
 ```bash
 sudo install -m755 v6port /usr/local/bin/v6port
+sudo install -m755 configure-addresses.sh /usr/local/bin/v6port-configure-addresses
 sudo install -Dm644 README.md /usr/share/doc/v6port/README.md
 sudo install -Dm644 config.example.toml /etc/v6port/config.toml
 sudo install -Dm644 v6port.service /etc/systemd/system/v6port.service
@@ -125,6 +130,7 @@ sudo install -Dm644 v6port.service /etc/systemd/system/v6port.service
 
 ```bash
 sudo editor /etc/v6port/config.toml
+echo eth0 | sudo tee /etc/v6port/interface
 ```
 
 至少需要修改：
@@ -138,6 +144,14 @@ sudo editor /etc/v6port/config.toml
 
 ```bash
 v6port setup -c /etc/v6port/config.toml --interface eth0
+```
+
+把所有映射地址加入出口网卡：
+
+```bash
+sudo v6port-configure-addresses \
+  --config /etc/v6port/config.toml \
+  --interface eth0
 ```
 
 执行配置及出口地址绑定检查：
@@ -257,7 +271,7 @@ curl --proxy-user 'user:password' \
 | `seed` | `hash` 策略使用的盐值 |
 | `auth` | 代理用户名与密码；缺少此段即为开放代理 |
 | `ipv4_fallback` | 目标没有 IPv6 时是否允许使用默认 IPv4 出口 |
-| `freebind` | Linux 上允许绑定尚未添加到网卡的 IPv6 |
+| `freebind` | Linux 上允许绑定尚未添加到网卡的 IPv6；不能替代真实路由/NDP |
 | `max_connections` | 全局并发连接数；`0` 表示不限制 |
 | `idle_timeout_secs` | 双向空闲超时；`0` 表示不限制 |
 | `handshake_timeout_secs` | 客户端代理握手超时 |

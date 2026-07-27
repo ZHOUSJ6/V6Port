@@ -6,6 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# 先把端口映射使用的 IPv6 作为 /128 地址加入真实出网网卡。前缀只支持
+# freebind 时可能无法完成 NDP，导致出站 SYN 有去无回。
+ExecStartPre=+/usr/local/bin/v6port-configure-addresses --config /etc/v6port/config.toml --interface-file /etc/v6port/interface
 ExecStart=/usr/local/bin/v6port run --config /etc/v6port/config.toml
 Restart=on-failure
 RestartSec=2
@@ -13,7 +16,7 @@ RestartSec=2
 # 监听大端口段需要更高的文件描述符上限
 LimitNOFILE=1048576
 
-# 绑定前缀内尚未配置到网卡的地址需要该能力（配合 freebind / ip_nonlocal_bind）
+# ExecStartPre 添加网卡地址以及 freebind 绑定需要这些能力
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 
@@ -25,7 +28,7 @@ ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
 ReadOnlyPaths=/etc/v6port
 
 [Install]

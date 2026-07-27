@@ -65,6 +65,7 @@ jobs:
           install -m644 deploy/v6port.service "dist/${name}/v6port.service"
           install -m644 LICENSE "dist/${name}/LICENSE"
           install -m755 scripts/install.sh "dist/${name}/install.sh"
+          install -m755 scripts/configure-addresses.sh "dist/${name}/configure-addresses.sh"
           install -m755 scripts/verify-egress.sh "dist/${name}/verify-egress.sh"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
           sha256sum "dist/${name}.tar.gz" > "dist/${name}.tar.gz.sha256"
