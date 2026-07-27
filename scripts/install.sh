@@ -12,6 +12,12 @@ set -euo pipefail
 REPOSITORY=${V6PORT_REPOSITORY:-ZHOUSJ6/V6Port}
 VERSION=${V6PORT_VERSION:-}
 TARGET_OVERRIDE=${V6PORT_TARGET:-}
+PREFIX_OVERRIDE=${V6PORT_PREFIX:-}
+INTERFACE_OVERRIDE=${V6PORT_INTERFACE:-}
+PORTS=${V6PORT_PORTS:-20000-20099}
+PROXY_USERNAME=${V6PORT_USERNAME:-v6port}
+PROXY_PASSWORD=${V6PORT_PASSWORD:-}
+AUTO_CONFIG=${V6PORT_AUTO_CONFIG:-true}
 BIN_DIR=${V6PORT_BIN_DIR:-/usr/local/bin}
 CONFIG_DIR=${V6PORT_CONFIG_DIR:-/etc/v6port}
 DOC_DIR=${V6PORT_DOC_DIR:-/usr/share/doc/v6port}
@@ -29,12 +35,19 @@ V6Port 一键安装器
 选项:
   --version VERSION  安装指定版本，例如 v0.1.0-beta.1
   --no-systemd       不安装 systemd service
+  --manual-config    不自动探测 IPv6 前缀，安装示例配置
   --dry-run          只下载、校验和解包，不写入系统
   --target TARGET    指定发布目标（主要用于 --dry-run 测试）
   -h, --help         显示帮助
 
 环境变量:
   V6PORT_VERSION       等同于 --version
+  V6PORT_PREFIX        指定 IPv6 前缀；未设置时自动探测
+  V6PORT_INTERFACE     指定 IPv6 出口网卡；未设置时自动探测
+  V6PORT_PORTS         监听端口段，默认 20000-20099
+  V6PORT_USERNAME      代理用户名，默认 v6port
+  V6PORT_PASSWORD      代理密码，默认安全随机值
+  V6PORT_AUTO_CONFIG   true/false，是否自动生成配置
   V6PORT_BIN_DIR       二进制目录，默认 /usr/local/bin
   V6PORT_CONFIG_DIR    配置目录，默认 /etc/v6port
   V6PORT_DOC_DIR       文档目录，默认 /usr/share/doc/v6port
@@ -52,6 +65,143 @@ info() {
     printf '==> %s\n' "$*"
 }
 
+detect_default_interface() {
+    local interface
+
+    command -v ip >/dev/null 2>&1 || return 1
+    interface=$(ip -6 route show default 2>/dev/null | awk '
+        $1 == "default" {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "dev" && (i + 1) <= NF) {
+                    print $(i + 1)
+                    exit
+                }
+            }
+        }
+    ')
+    if [[ -z "${interface}" ]]; then
+        interface=$(ip -6 -o addr show scope global 2>/dev/null | awk '
+            $3 == "inet6" && $4 ~ /^[23][0-9A-Fa-f:]*\// {
+                print $2
+                exit
+            }
+        ')
+    fi
+    [[ -n "${interface}" ]] || return 1
+    printf '%s\n' "${interface}"
+}
+
+detect_ipv6_prefix() {
+    local interface=$1
+    local prefix
+
+    # 优先采用内核路由表中的规范化网段，再回退到全局地址携带的 CIDR。
+    prefix=$(ip -6 route show dev "${interface}" 2>/dev/null | awk '
+        $1 ~ /^[23][0-9A-Fa-f:]*\/[0-9]+$/ {
+            split($1, parts, "/")
+            if ((parts[2] + 0) <= 121) {
+                print $1
+                exit
+            }
+        }
+    ')
+    if [[ -z "${prefix}" ]]; then
+        prefix=$(ip -6 -o addr show dev "${interface}" scope global 2>/dev/null | awk '
+            $3 == "inet6" && $4 ~ /^[23][0-9A-Fa-f:]*\/[0-9]+$/ &&
+                $0 !~ / (temporary|tentative|deprecated)( |$)/ {
+                split($4, parts, "/")
+                if ((parts[2] + 0) <= 121) {
+                    print $4
+                    exit
+                }
+            }
+        ')
+    fi
+    [[ -n "${prefix}" ]] || return 1
+    printf '%s\n' "${prefix}"
+}
+
+random_hex() {
+    local bytes=$1
+    od -An -N "${bytes}" -tx1 /dev/urandom | tr -d ' \n'
+}
+
+prepare_auto_config() {
+    local interface=${INTERFACE_OVERRIDE}
+    local prefix=${PREFIX_OVERRIDE}
+    local port_start
+    local port_end
+    local port_count
+    local prefix_length
+    local prefix_capacity
+    local seed
+
+    if [[ -z "${interface}" ]]; then
+        interface=$(detect_default_interface || true)
+    fi
+
+    if [[ -z "${prefix}" ]]; then
+        if [[ -z "${interface}" ]]; then
+            info "未发现 IPv6 默认网卡，无法自动生成配置"
+            return 1
+        fi
+        prefix=$(detect_ipv6_prefix "${interface}" || true)
+        if [[ -z "${prefix}" ]]; then
+            info "网卡 ${interface} 没有可安全使用的全局 IPv6 前缀"
+            info "若服务商另行路由了前缀，请设置 V6PORT_PREFIX 后重试"
+            return 1
+        fi
+    fi
+
+    [[ "${prefix}" =~ ^[0-9A-Fa-f:]+/[0-9]{1,3}$ ]] \
+        || die "非法 IPv6 前缀：${prefix}"
+    prefix_length=$((10#${prefix##*/}))
+    ((prefix_length <= 128)) || die "非法 IPv6 前缀长度：${prefix_length}"
+
+    if [[ "${PORTS}" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        port_start=$((10#${BASH_REMATCH[1]}))
+        port_end=$((10#${BASH_REMATCH[2]}))
+    else
+        die "V6PORT_PORTS 格式应为 START-END，例如 20000-20099"
+    fi
+    ((port_start >= 1 && port_start <= 65535)) || die "非法起始端口：${port_start}"
+    ((port_end >= port_start && port_end <= 65535)) || die "非法结束端口：${port_end}"
+    port_count=$((port_end - port_start + 1))
+    if ((prefix_length >= 112)); then
+        prefix_capacity=$((1 << (128 - prefix_length)))
+        ((port_count <= prefix_capacity)) \
+            || die "IPv6 前缀 ${prefix} 容量不足以覆盖 ${port_count} 个端口"
+    fi
+
+    [[ "${PROXY_USERNAME}" =~ ^[A-Za-z0-9._~-]+$ ]] \
+        || die "V6PORT_USERNAME 只能包含字母、数字及 . _ ~ -"
+    if [[ -z "${PROXY_PASSWORD}" ]]; then
+        PROXY_PASSWORD=$(random_hex 24)
+    fi
+    [[ "${PROXY_PASSWORD}" =~ ^[A-Za-z0-9._~-]+$ ]] \
+        || die "V6PORT_PASSWORD 只能包含字母、数字及 . _ ~ -"
+    seed=$(random_hex 32)
+
+    AUTO_CONFIG_PATH="${WORK_DIR}/config.toml"
+    sed \
+        -e "s|^prefix = \".*\"|prefix = \"${prefix}\"|" \
+        -e "s|^port_start = .*|port_start = ${port_start}|" \
+        -e "s|^port_end = .*|port_end = ${port_end}|" \
+        -e 's|^strategy = ".*"|strategy = "hash"|' \
+        -e "s|^seed = \".*\"|seed = \"${seed}\"|" \
+        -e "s|^username = \".*\"|username = \"${PROXY_USERNAME}\"|" \
+        -e "s|^password = \".*\"|password = \"${PROXY_PASSWORD}\"|" \
+        "${PAYLOAD}/config.example.toml" >"${AUTO_CONFIG_PATH}"
+
+    if ! "${PAYLOAD}/v6port" --config "${AUTO_CONFIG_PATH}" list --csv >/dev/null; then
+        die "自动生成的配置未通过 V6Port 校验"
+    fi
+
+    AUTO_PREFIX=${prefix}
+    AUTO_INTERFACE=${interface:-eth0}
+    return 0
+}
+
 while (($# > 0)); do
     case "$1" in
         --version)
@@ -66,6 +216,10 @@ while (($# > 0)); do
             ;;
         --no-systemd)
             NO_SYSTEMD=true
+            shift
+            ;;
+        --manual-config)
+            AUTO_CONFIG=false
             shift
             ;;
         --dry-run)
@@ -85,6 +239,18 @@ done
 for command in curl tar awk grep sed mktemp install; do
     command -v "${command}" >/dev/null 2>&1 || die "缺少命令：${command}"
 done
+
+case "${AUTO_CONFIG}" in
+    1 | true | yes) AUTO_CONFIG=true ;;
+    0 | false | no) AUTO_CONFIG=false ;;
+    *) die "V6PORT_AUTO_CONFIG 只能是 true 或 false" ;;
+esac
+
+if [[ "${AUTO_CONFIG}" == true ]]; then
+    for command in od tr; do
+        command -v "${command}" >/dev/null 2>&1 || die "自动配置缺少命令：${command}"
+    done
+fi
 
 OS=$(uname -s)
 ARCH=$(uname -m)
@@ -202,6 +368,20 @@ BIN_PATH="${BIN_DIR}/v6port"
 CONFIG_PATH="${CONFIG_DIR}/config.toml"
 VERIFY_PATH="${BIN_DIR}/v6port-verify-egress"
 
+CONFIG_EXISTS=false
+if "${SUDO[@]}" test -e "${CONFIG_PATH}"; then
+    CONFIG_EXISTS=true
+fi
+
+CONFIG_AUTOMATED=false
+AUTO_CONFIG_PATH=
+AUTO_PREFIX=
+AUTO_INTERFACE=${INTERFACE_OVERRIDE:-eth0}
+if [[ "${CONFIG_EXISTS}" == false && "${AUTO_CONFIG}" == true ]] && prepare_auto_config; then
+    CONFIG_AUTOMATED=true
+    info "已根据 ${AUTO_INTERFACE} 自动生成配置（前缀 ${AUTO_PREFIX}）"
+fi
+
 info "安装程序与文档"
 "${SUDO[@]}" install -d "${BIN_DIR}" "${CONFIG_DIR}" "${DOC_DIR}"
 "${SUDO[@]}" install -m755 "${PAYLOAD}/v6port" "${BIN_PATH}"
@@ -211,9 +391,13 @@ info "安装程序与文档"
 "${SUDO[@]}" install -m644 "${PAYLOAD}/config.example.toml" "${CONFIG_DIR}/config.example.toml"
 
 CONFIG_CREATED=false
-if ! "${SUDO[@]}" test -e "${CONFIG_PATH}"; then
+if [[ "${CONFIG_EXISTS}" == false ]]; then
     # systemd 的 DynamicUser 需要能读取配置；目录本身仅用于服务配置。
-    "${SUDO[@]}" install -m644 "${PAYLOAD}/config.example.toml" "${CONFIG_PATH}"
+    if [[ "${CONFIG_AUTOMATED}" == true ]]; then
+        "${SUDO[@]}" install -m644 "${AUTO_CONFIG_PATH}" "${CONFIG_PATH}"
+    else
+        "${SUDO[@]}" install -m644 "${PAYLOAD}/config.example.toml" "${CONFIG_PATH}"
+    fi
     CONFIG_CREATED=true
     info "已创建配置：${CONFIG_PATH}"
 else
@@ -236,7 +420,21 @@ printf '\nV6Port 安装完成：%s\n' "${INSTALLED_VERSION}"
 printf '二进制：%s\n' "${BIN_PATH}"
 printf '配置：%s\n' "${CONFIG_PATH}"
 
-if [[ "${CONFIG_CREATED}" == true ]]; then
+if [[ "${CONFIG_CREATED}" == true && "${CONFIG_AUTOMATED}" == true ]]; then
+    cat <<EOF
+
+自动配置：
+  IPv6 前缀：${AUTO_PREFIX}
+  出口网卡：${AUTO_INTERFACE}
+  监听端口：${PORTS}
+  代理用户名：${PROXY_USERNAME}
+  代理密码：${PROXY_PASSWORD}
+
+下一步：
+  1. 检查配置：${BIN_PATH} check -c ${CONFIG_PATH}
+  2. 查看网络设置：${BIN_PATH} setup -c ${CONFIG_PATH} --interface ${AUTO_INTERFACE}
+EOF
+elif [[ "${CONFIG_CREATED}" == true ]]; then
     cat <<EOF
 
 下一步：
@@ -254,9 +452,9 @@ fi
 
 if [[ "${SYSTEMD_INSTALLED}" == true ]]; then
     cat <<'EOF'
-  4. 启动服务：sudo systemctl enable --now v6port
-  5. 查看日志：journalctl -u v6port -f
+  启动服务：sudo systemctl enable --now v6port
+  查看日志：journalctl -u v6port -f
 EOF
 else
-    printf '  4. 启动服务：%s run -c %s\n' "${BIN_PATH}" "${CONFIG_PATH}"
+    printf '  启动服务：%s run -c %s\n' "${BIN_PATH}" "${CONFIG_PATH}"
 fi

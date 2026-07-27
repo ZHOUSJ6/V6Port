@@ -56,8 +56,24 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
 ```
 
 安装器会自动识别 x86_64 或 ARM64，选择最新 GitHub Release（包含
-Pre-release），下载对应静态包并验证 SHA-256。它会安装程序、示例配置和
-systemd service，但不会在默认占位配置下直接启动服务。
+Pre-release），下载对应静态包并验证 SHA-256。首次安装时还会从 IPv6
+默认路由/全局地址探测出口网卡和前缀，生成随机代理密码与 `seed`，并写入
+可直接校验的配置。升级时会保留已有的 `/etc/v6port/config.toml`。
+
+若服务商把额外前缀路由到 VPS、但网卡只显示单个 `/128` 地址，安装器不会
+猜测这个前缀。此时应明确传入服务商分配的网段，也可以同时自定义端口和凭据：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh \
+  | V6PORT_PREFIX=2a01:db8:1234:5678::/64 \
+    V6PORT_PORTS=20000-20099 \
+    V6PORT_USERNAME=v6port \
+    V6PORT_PASSWORD='replace-with-a-strong-password' bash
+```
+
+安装器不会默认修改整段 IPv6 的本机路由，也不会直接启动服务，因为共享
+二层 `/64` 与静态路由前缀需要不同的网络设置。安装结束时会打印使用实际
+网卡的 `v6port setup`、`v6port check` 和启动命令。
 
 安装指定版本：
 
@@ -66,7 +82,14 @@ curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install
   | V6PORT_VERSION=v0.1.0-beta.1 bash
 ```
 
-升级时会保留现有的 `/etc/v6port/config.toml`。如需先检查脚本，可下载后阅读：
+如需关闭自动探测并安装示例配置：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh \
+  | bash -s -- --manual-config
+```
+
+如需先检查脚本，可下载后阅读：
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh
