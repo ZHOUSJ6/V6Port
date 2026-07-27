@@ -1,0 +1,100 @@
+name: Release
+
+# 推送 v* 标签时构建各平台静态二进制并挂到 GitHub Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: 发布前校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  package:
+    name: 打包 ${{ matrix.target }}
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 安装 cross
+        run: cargo install cross --locked --version 0.2.5
+
+      - name: 构建
+        run: cross build --release --locked --target ${{ matrix.target }}
+
+      - name: 确认为静态二进制
+        run: |
+          file target/${{ matrix.target }}/release/v6port
+          file target/${{ matrix.target }}/release/v6port | grep -Eq "statically linked|static-pie linked"
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version *=/ {print $2; exit}' Cargo.toml)
+          name="v6port-${version}-${{ matrix.target }}"
+          mkdir -p "dist/${name}"
+          install -m755 "target/${{ matrix.target }}/release/v6port" "dist/${name}/v6port"
+          install -m644 README.md "dist/${name}/README.md"
+          install -m644 config.example.toml "dist/${name}/config.example.toml"
+          install -m644 deploy/v6port.service "dist/${name}/v6port.service"
+          install -m644 LICENSE "dist/${name}/LICENSE"
+          install -m755 scripts/verify-egress.sh "dist/${name}/verify-egress.sh"
+          tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+          sha256sum "dist/${name}.tar.gz" > "dist/${name}.tar.gz.sha256"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    name: 创建 Release
+    needs: package
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 汇总校验和
+        run: |
+          mkdir -p dist
+          find artifacts -name '*.tar.gz' -exec cp {} dist/ \;
+          cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS

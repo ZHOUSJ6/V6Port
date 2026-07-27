@@ -1,0 +1,57 @@
+# V6Port 示例配置
+#
+# 一个端口固定对应一个出口 IPv6，同一端口同时提供 SOCKS5 与 HTTP 代理。
+#   socks5://用户:密码@VPS地址:20000   ->  出口 2a01:db8:1234:5678::1
+#   http://用户:密码@VPS地址:20001     ->  出口 2a01:db8:1234:5678::2
+
+# 接受客户端连接的本地地址：0.0.0.0 = 仅 IPv4，:: = 双栈
+listen = "0.0.0.0"
+
+# VPS 上被路由到本机的 IPv6 前缀
+prefix = "2a01:db8:1234:5678::/64"
+
+# 监听端口段（含两端），端口数量不能超过前缀容量
+port_start = 20000
+port_end = 20099
+
+# 端口 → IPv6 派生策略
+#   sequential  前缀::(offset + 端口序号)，地址连续、便于核对
+#   port        前缀::(offset + 端口号)，从地址就能看出端口
+#   hash        由 seed 哈希得出，地址无法被外部枚举推测
+strategy = "sequential"
+# 主机位偏移；留空时 sequential = 1、port = 0；hash 策略不使用 offset
+# offset = 1
+seed = "change-me"
+
+# 日志级别：error / warn / info / debug / trace
+log_level = "info"
+# 周期性打印连接与流量统计（秒），0 表示关闭
+stats_interval_secs = 0
+
+# 代理认证；整段删除即为开放代理（公网慎用）
+[auth]
+username = "v6port"
+password = "change-me"
+
+[protocols]
+socks5 = true
+http = true
+
+[outbound]
+# 目标域名只有 A 记录时，是否允许走默认 IPv4 出口
+ipv4_fallback = true
+# IPv4 回退时绑定的源地址，留空用系统默认路由
+# ipv4_bind = "203.0.113.10"
+connect_timeout_ms = 10000
+tcp_nodelay = true
+tcp_keepalive_secs = 60
+# Linux: 允许绑定尚未配置到网卡的前缀内地址（IPV6_FREEBIND）
+freebind = true
+
+[limits]
+# 全局并发连接上限，0 表示不限制
+max_connections = 0
+# 双向空闲超时（秒），0 表示不限制
+idle_timeout_secs = 600
+# 客户端握手超时（秒）
+handshake_timeout_secs = 15

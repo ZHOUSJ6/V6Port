@@ -1,0 +1,32 @@
+[Unit]
+Description=V6Port - IPv6 multi-egress proxy (SOCKS5 + HTTP)
+Documentation=file:/usr/share/doc/v6port/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/v6port run --config /etc/v6port/config.toml
+Restart=on-failure
+RestartSec=2
+
+# 监听大端口段需要更高的文件描述符上限
+LimitNOFILE=1048576
+
+# 绑定前缀内尚未配置到网卡的地址需要该能力（配合 freebind / ip_nonlocal_bind）
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+
+# 收紧运行时权限
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+ReadOnlyPaths=/etc/v6port
+
+[Install]
+WantedBy=multi-user.target

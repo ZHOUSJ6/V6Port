@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+config.toml
+*.log
+.DS_Store
+/dist
+/.cache

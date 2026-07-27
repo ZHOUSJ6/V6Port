@@ -1,0 +1,39 @@
+[package]
+name = "v6port"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "高性能 IPv6 多出口代理：一个端口对应一个 IPv6 出口，同一端口同时提供 SOCKS5 与 HTTP 代理"
+license = "MIT"
+keywords = ["proxy", "ipv6", "socks5", "http"]
+categories = ["network-programming", "command-line-utilities"]
+
+[dependencies]
+anyhow = "1.0.98"
+base64 = "0.22.1"
+clap = { version = "4.5.41", features = ["derive"] }
+serde = { version = "1.0.219", features = ["derive"] }
+socket2 = { version = "0.5.10", features = ["all"] }
+thiserror = "2.0.12"
+tokio = { version = "1.46.1", features = [
+    "rt-multi-thread",
+    "net",
+    "io-util",
+    "macros",
+    "signal",
+    "sync",
+    "time",
+] }
+toml = "0.8.23"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tokio = { version = "1.46.1", features = ["full", "test-util"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
