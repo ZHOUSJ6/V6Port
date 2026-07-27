@@ -2,8 +2,8 @@
 # V6Port 一键安装器。
 #
 # 默认安装 GitHub 上最新发布的版本（包含 Pre-release），也可以固定版本：
-#   V6PORT_VERSION=v0.1.0-beta.1 bash install.sh
-#   bash install.sh --version v0.1.0-beta.1
+#   V6PORT_VERSION=v0.1.0-beta.2 bash install.sh
+#   bash install.sh --version v0.1.0-beta.2
 #
 # 安装器负责下载、校验、探测 IPv6、添加出口地址并实测 SOCKS5 出口，
 # 但不会直接启动正式服务。
@@ -36,7 +36,7 @@ V6Port 一键安装器
   install.sh [选项]
 
 选项:
-  --version VERSION  安装指定版本，例如 v0.1.0-beta.1
+  --version VERSION  安装指定版本，例如 v0.1.0-beta.2
   --no-systemd       不安装 systemd service
   --manual-config    不自动探测 IPv6 前缀，安装示例配置
   --skip-egress-test 跳过安装期 SOCKS5 真实出口测试

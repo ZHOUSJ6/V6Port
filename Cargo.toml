@@ -1,6 +1,6 @@
 [package]
 name = "v6port"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition = "2021"
 rust-version = "1.75"
 description = "高性能 IPv6 多出口代理：一个端口对应一个 IPv6 出口，同一端口同时提供 SOCKS5 与 HTTP 代理"

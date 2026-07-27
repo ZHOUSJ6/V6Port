@@ -96,7 +96,7 @@ bash install.sh --skip-egress-test
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZHOUSJ6/V6Port/main/scripts/install.sh \
-  | V6PORT_VERSION=v0.1.0-beta.1 bash
+  | V6PORT_VERSION=v0.1.0-beta.2 bash
 ```
 
 如需关闭自动探测并安装示例配置：
